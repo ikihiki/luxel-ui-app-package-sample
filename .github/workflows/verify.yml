@@ -1,0 +1,66 @@
+name: Verify Luxel.UI.App package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out sample repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Authenticate to GitHub Packages
+        run: >-
+          dotnet nuget update source github_luxel
+          --username "${{ github.actor }}"
+          --password "${{ secrets.GITHUB_TOKEN }}"
+          --store-password-in-clear-text
+          --configfile NuGet.Config
+
+      - name: Restore exclusively as a package consumer
+        run: dotnet restore --configfile NuGet.Config --no-cache
+
+      - name: Prove there are no source-repository project references
+        shell: bash
+        run: |
+          ! grep -R "ProjectReference" --include='*.csproj' .
+          grep -F 'Luxel.UI.App/0.1.0-ci.1' obj/project.assets.json
+
+      - name: Build sample
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Verify packaged runtime assets
+        shell: bash
+        run: |
+          test -f bin/Release/net10.0/shaders/raster2d_fine.spv
+          test -f bin/Release/net10.0/shaders/raster2d_fine.dxil
+          test -f bin/Release/net10.0/assets/fonts/BIZUDGothic-Regular.ttf
+
+      - name: Install Linux window and Vulkan runtime
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb openbox xauth mesa-vulkan-drivers libvulkan1 vulkan-tools
+
+      - name: Run one rendered frame under X11 and Vulkan
+        shell: bash
+        run: |
+          Xvfb :99 -screen 0 1280x720x24 -nolisten tcp > /tmp/xvfb.log 2>&1 &
+          export DISPLAY=:99
+          for attempt in {1..20}; do xdpyinfo >/dev/null 2>&1 && break; sleep 0.25; done
+          openbox > /tmp/openbox.log 2>&1 &
+          vulkaninfo --summary
+          LUXEL_RUN_FRAMES=1 timeout 60s dotnet run --configuration Release --no-build
